@@ -3081,11 +3081,9 @@ export default function ChatView(props: ChatViewProps) {
     });
   };
   // While a question, approval or queued edit owns the composer, its text belongs to that, not the next send.
-  const freshSessionCommandAvailable =
-    freshSessionAvailable &&
-    activePendingApproval === null &&
-    pendingUserInputs.length === 0 &&
-    !queuedRunEdit.isEditing;
+  const canRunThreadCommand =
+    activePendingApproval === null && pendingUserInputs.length === 0 && !queuedRunEdit.isEditing;
+  const freshSessionCommandAvailable = freshSessionAvailable && canRunThreadCommand;
   const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
   const composerSendHeld = useComposerSendHeld(composerDraftTargetKey);
   const cancelHeldSendStable = useStableCallback(() => {
@@ -3516,6 +3514,17 @@ export default function ChatView(props: ChatViewProps) {
       composerDraftTarget,
       setThreadError,
     });
+  const forkTarget = useAtomValue(
+    environmentThreadDetails.latestForkTargetAtom(
+      canRunThreadCommand && canOperateThread && !embedded && !activeEnvironmentUnavailable
+        ? routeThreadDetailRef
+        : null,
+    ),
+  );
+  const forkLatest = useStableCallback(() => {
+    if (forkTarget) void onForkFromRunStable(forkTarget);
+  });
+  const onForkLatest = forkTarget ? forkLatest : undefined;
   const onCompactContext = () => {
     if (compactDisabled) return;
     void sendStandaloneCommand("/compact", gt`Failed to compact context.`);
@@ -3611,6 +3620,7 @@ export default function ChatView(props: ChatViewProps) {
     panelAnimationDurationMs,
     keepFullHistory,
     freshSessionAvailable: freshSessionCommandAvailable,
+    onForkLatest,
     resumeCompactionTokens,
     usageLimitsKey,
     usageLimitsOffered,
@@ -4477,6 +4487,7 @@ export default function ChatView(props: ChatViewProps) {
                                 onToggleKeepFullHistory={toggleKeepFullHistoryStable}
                                 sideChatAvailable={sideChat.available}
                                 sideChatDisabledReason={sideChatDisabledReason}
+                                onForkLatest={onForkLatest}
                                 onFreshSession={
                                   freshSessionCommandAvailable ? armFreshSessionStable : undefined
                                 }

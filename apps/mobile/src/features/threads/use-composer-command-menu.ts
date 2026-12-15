@@ -140,6 +140,7 @@ export function buildComposerSlashCommandItems(
     readonly offersUsageLimits?: boolean;
     /** T3's `/clear` replaces the provider's, which would clear a session T3 still treats as live. */
     readonly offersFreshSession?: boolean;
+    readonly offersFork?: boolean;
     readonly offersSideChat?: boolean;
     readonly selectedProviderStatus: Pick<ServerProvider, "driver" | "slashCommands"> | null;
   },
@@ -158,8 +159,7 @@ export function buildComposerSlashCommandItems(
       ]
     : [];
 
-  // Providers expand commands only at the start of a message. T3 commands
-  // change local state and do not have this restriction, except `/clear`.
+  // Only the model picker works inside a message.
   if (!input.atMessageStart) return items;
   if (input.offersSideChat) {
     for (const [command, description] of [
@@ -176,6 +176,15 @@ export function buildComposerSlashCommandItems(
       });
     }
   }
+  if (input.offersFork && "fork".includes(query)) {
+    items.push({
+      id: "cmd:fork",
+      type: "slash-command",
+      command: "fork",
+      label: "/fork",
+      description: resolve(msg("Fork from the last response")),
+    });
+  }
   if (input.offersFreshSession && "clear".includes(query)) {
     items.push({
       id: "cmd:clear",
@@ -187,6 +196,7 @@ export function buildComposerSlashCommandItems(
   }
   for (const command of input.selectedProviderStatus?.slashCommands ?? []) {
     if (!command.name.toLowerCase().includes(query)) continue;
+    if (command.name === "fork") continue;
     if (command.name === "clear" && input.offersFreshSession) continue;
     if (command.name === "compact" && !input.hasCompactableConversation) continue;
     if (command.name === USAGE_LIMITS_COMMAND.name && input.offersUsageLimits && !input.hasThread) {
@@ -299,6 +309,7 @@ export function useComposerCommandMenu({
   modelOptions,
   modelProviders,
   onFreshSession,
+  onForkLatest,
   offersSideChat = false,
 }: {
   readonly draftMessage: string;
@@ -327,6 +338,7 @@ export function useComposerCommandMenu({
   readonly modelProviders?: ReadonlyArray<ServerProvider>;
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
   readonly onFreshSession?: () => void;
+  readonly onForkLatest?: (() => void) | undefined;
   readonly offersSideChat?: boolean;
 }) {
   const gt = useGT();
@@ -435,6 +447,7 @@ export function useComposerCommandMenu({
           hasThread,
           hasCompactableConversation,
           offersUsageLimits,
+          offersFork: onForkLatest !== undefined,
           offersFreshSession: onFreshSession !== undefined,
           offersSideChat,
           selectedProviderStatus: selectedProviderStatus
@@ -812,6 +825,10 @@ export function useComposerCommandMenu({
     };
     if (item.type === "slash-command" && item.command === "model") {
       clearTriggerThen(onOpenModelPicker);
+      return;
+    }
+    if (item.type === "slash-command" && item.command === "fork" && onForkLatest) {
+      clearTriggerThen(onForkLatest);
       return;
     }
     if (item.type === "slash-command" && item.command === "clear" && onFreshSession) {
