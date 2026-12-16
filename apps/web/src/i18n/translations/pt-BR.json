@@ -23671,5 +23671,33 @@
   ],
   "1d39176684bf17b3": "Não foi possível inserir as instruções da habilidade. Escolha um arquivo de habilidade local completo e legível.",
   "215ec8bfe5df602c": "Ainda inserindo as instruções da habilidade nesta mensagem.",
-  "3f03e263cdc77407": "Envie novamente quando elas aparecerem no rascunho."
+  "3f03e263cdc77407": "Envie novamente quando elas aparecerem no rascunho.",
+  "ecc1823f3b7b99dc": ["Conta do ", ["label"], " para ", ["owner"], " em ", ["host"]],
+  "371d90deafc56de4": ["Conta do ", ["label"], " para ", ["repository"], " em ", ["host"]],
+  "54603e12d94d2b7d": ["Conta do ", ["label"], " · ", ["environment"]],
+  "d9d03bb9f1e156ab": ["Conta do ", ["label"]],
+  "639231705b9eebf8": "O login escolhido não está mais conectado, então a conta padrão é usada.",
+  "cdea84304882e4b6": [
+    "O login usado para ler e escrever pull requests em ",
+    ["repository"],
+    ". Padrão segue o proprietário ",
+    ["owner"],
+    " nas configurações de Controle de versão."
+  ],
+  "a21254b9f28477f8": ["Conta do ", ["label"], " para ", ["repository"]],
+  "ee6b90e6f14ca6b5": ["Padrão (", { "t": "RedactedLogin", "i": 1 }, ")"],
+  "affaa9baf4210546": "Padrão",
+  "9074ac3bf0bf490a": [
+    "Este login não está mais conectado, então ",
+    { "i": 1, "v": "v" },
+    " usa a conta padrão."
+  ],
+  "4e1b110c75783939": "Remover substituição",
+  "1124909a6b1f833f": "Escolha outra para um proprietário de repositórios, ou para um repositório nas configurações do projeto dele.",
+  "8c55d525001ecbb6": "Proprietários de repositórios",
+  "4e15e440ba9dc3f5": "Repositórios",
+  "3835b3c7433ed636": [
+    ["variable"],
+    " está definido no servidor, então substitui esta escolha até ser removido."
+  ]
 }
