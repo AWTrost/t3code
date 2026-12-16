@@ -119,6 +119,7 @@ import {
   composerRunsDraftLocally,
   FORK_UNAVAILABLE,
   type ActiveTurnComposerAction,
+  type ForkLatest,
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import type { FollowUpBehavior } from "../../lib/followUpBehavior";
 import {
@@ -177,7 +178,7 @@ export interface ThreadComposerProps {
   } | null;
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
   readonly onFreshSession?: () => void;
-  readonly onForkLatest?: (() => void) | undefined;
+  readonly onForkLatest?: ForkLatest | undefined;
   readonly offersSideChat?: boolean;
   readonly serverConfig: T3ServerConfig | null;
   readonly queueCount: number;
@@ -728,8 +729,15 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         Dialog.alert(messages(FORK_UNAVAILABLE));
         return;
       }
-      onChangeDraftMessage("");
-      props.onForkLatest();
+      await props.onForkLatest(() => {
+        if (
+          !ownsActiveDraft() ||
+          getComposerDraftSnapshot(composerDraftKey).text !== draftAtSend.text
+        )
+          return false;
+        onChangeDraftMessage("");
+        return true;
+      });
       return;
     }
     const stillSendable = () => {

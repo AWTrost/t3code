@@ -1139,7 +1139,7 @@ function ThreadDetailBody(
     canRunThreadCommand ? props.selectedThreadDetailRef : null,
   );
   const forkTarget = useAtomValue(forkTargetAtom);
-  const forkLatest = async () => {
+  const forkLatest = async (consumeCommand: () => boolean) => {
     const stillOnSourcePage = watchShownPage();
     const target = await resolveLatestForkTarget(
       appAtomRegistry,
@@ -1147,8 +1147,8 @@ function ThreadDetailBody(
       threadEnvironment.loadEarlierHistory,
     );
     if (!stillOnSourcePage()) return;
-    if (target) fork(target);
-    else Dialog.alert(messages(FORK_UNAVAILABLE));
+    if (!target) Dialog.alert(messages(FORK_UNAVAILABLE));
+    else if (consumeCommand()) fork(target);
   };
   const freshSessionAvailable =
     canRunThreadCommand &&
