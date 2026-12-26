@@ -46,6 +46,7 @@ import type { ScheduledTask, ScheduledTaskUpsertInput } from "@t3tools/contracts
 import type { ServerProvider } from "@t3tools/contracts/server";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -1679,6 +1680,134 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
   const childProjection = makeThreadProjection(childThreadId, {
     thread: { title: "Child" },
   });
+
+  it.effect.each([
+    "review",
+    "research",
+    "implementation",
+    "approval",
+    "other instance",
+    "completed",
+  ] as const)("bounds Auto delegation: %s", (scenario) =>
+    Effect.gen(function* () {
+      const runId = RunId.make("run:budget");
+      const nodeId = NodeId.make("node:budget");
+      const task = makeSubagent({
+        id: taskId,
+        threadId: parentThreadId,
+        runId: parentRunId,
+        parentNodeId,
+        providerInstanceId: codexInstanceId,
+        childThreadId,
+      });
+      const run = makeRun({
+        id: runId,
+        threadId: childThreadId,
+        rootNodeId: nodeId,
+        status: scenario === "completed" ? "completed" : "running",
+      });
+      const child = makeThreadProjection(childThreadId, {
+        runs: [run],
+        nodes: [makeExecutionNode({ id: nodeId, threadId: childThreadId, runId })],
+        runtimeRequests:
+          scenario === "approval"
+            ? [
+                makeRuntimeRequest({
+                  id: RuntimeRequestId.make("request:budget"),
+                  nodeId,
+                  kind: "command",
+                  status: "pending",
+                  responseCapability: {
+                    type: "live",
+                    providerSessionId: ProviderSessionId.make("provider-session:budget"),
+                  },
+                  createdAt: EPOCH,
+                }),
+              ]
+            : [],
+      });
+      const stops: Array<RunId | undefined> = [];
+      const notices: string[] = [];
+      const limit = scenario === "implementation" ? 300000 : 60000;
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        yield* service.delegateTask(scope, {
+          task: "Check this.",
+          mode: "async",
+          runtimeMode: "auto",
+          role:
+            scenario === "implementation"
+              ? "implementation"
+              : scenario === "research"
+                ? "research"
+                : "review",
+        });
+        yield* TestClock.adjust(Duration.millis(scenario === "approval" ? 1 : limit - 1));
+        if (scenario !== "approval") {
+          assert.deepEqual(stops, []);
+          yield* TestClock.adjust(Duration.millis(1));
+        }
+        const expected = scenario === "other instance" || scenario === "completed" ? 0 : 1;
+        assert.deepEqual(stops, expected ? [runId] : []);
+        assert.lengthOf(notices, expected);
+        if (expected)
+          assert.include(
+            notices[0]!,
+            scenario === "approval" ? "Approval required" : "Time limit reached",
+          );
+      }).pipe(
+        Effect.provide(
+          layerOrchestratorMcp({
+            providers: [
+              providerSnapshot({
+                instanceId: codexInstanceId,
+                driver: ProviderDriverKind.make("codex"),
+                model: "gpt-5.4",
+              }),
+            ],
+            adapterInstanceIds: [codexInstanceId],
+            wrapThreads: (real) =>
+              ThreadManagementService.ThreadManagementService.of({
+                ...real,
+                hasReceipt: () => Effect.succeed(false),
+                assertProviderInstanceEnabled: () => Effect.void,
+                isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+                getThreadRecords: (id) =>
+                  Effect.succeed(id === parentThreadId ? parentProjection([task]) : child),
+                getThreadShell: (id) => Effect.succeed(liveThreadShell(id)),
+                listAppOwnedChildThreadIds: () => Effect.succeed([]),
+                getThreadEventSequence: () => Effect.succeed(0),
+                delegatedTaskResultPending: () => Effect.succeed(false),
+                streamStoredEventsFrom: () => Stream.never,
+                cancelDelegatedTask: (input) =>
+                  Effect.sync(() => {
+                    stops.push(input.expectedRunId);
+                  }),
+                dispatch: (command) =>
+                  Effect.sync(() => {
+                    if (command.type === "message.dispatch") notices.push(command.text);
+                    return {
+                      sequence: 2,
+                      storedEvents: [subagentUpdatedEvent(1, task), runCreatedEvent(2, run)],
+                    };
+                  }),
+              }),
+          }).pipe(
+            Layer.provide(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({
+                  env: {
+                    T3CODE_BOUNDED_DELEGATE_INSTANCE:
+                      scenario === "other instance" ? "other" : codexInstanceId,
+                  },
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+    }),
+  );
 
   it.effect.each([
     "parent completion",

@@ -114,6 +114,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Config from "effect/Config";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -250,7 +251,7 @@ export interface OrchestratorMcpServiceShape {
   ) => Effect.Effect<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure>;
   readonly cancelTask: (
     scope: McpInvocationScope,
-    input: OrchestratorMcpTaskCancelInput,
+    input: OrchestratorMcpTaskCancelInput & { readonly expectedRunId?: RunId },
   ) => Effect.Effect<OrchestratorMcpTaskCancelResult, OrchestratorMcpFailure>;
   readonly createThreads: (
     scope: McpInvocationScope,
@@ -1773,6 +1774,11 @@ function threadListRowsWithinBudget(
 }
 
 const make = Effect.gen(function* () {
+  const serviceScope = yield* Effect.scope;
+  const boundedInstance = yield* Config.String("T3CODE_BOUNDED_DELEGATE_INSTANCE").pipe(
+    Config.withDefault(""),
+    Effect.orDie,
+  );
   const { attachmentsDir } = yield* ServerConfig.ServerConfig;
   const observe = yield* HistoryReads.HistoryReads;
   const random = yield* SecureRandom.SecureRandom;
@@ -2778,7 +2784,16 @@ const make = Effect.gen(function* () {
   });
 
   const waitForTask = Effect.fn("OrchestratorMcpService.waitForTask")(
-    function* (scope: McpThreadInvocationScope, taskId: NodeId, _timeoutMs: number) {
+    function* (
+      scope: McpThreadInvocationScope,
+      taskId: NodeId,
+      _timeoutMs: number,
+      monitor = false,
+    ) {
+      const done = (task: OrchestratorMcpDelegateTaskResult) =>
+        monitor
+          ? task.pendingApproval !== null || isTerminalTaskStatus(task.status)
+          : endsTaskWait(task);
       const streamError = (error: unknown) =>
         failure(
           "orchestration_error",
@@ -2788,8 +2803,8 @@ const make = Effect.gen(function* () {
       const afterSequence = yield* threadManagement
         .getThreadEventSequence(scope.thread.threadId)
         .pipe(Effect.mapError(streamError));
-      const initial = yield* readTask(scope, taskId, false, true);
-      if (endsTaskWait(initial)) {
+      const initial = yield* readTask(scope, taskId, false, !monitor);
+      if (done(initial)) {
         return Option.some(initial);
       }
       // One stream per event type, so transcript events never fill a buffer.
@@ -2822,12 +2837,12 @@ const make = Effect.gen(function* () {
         { concurrency: "unbounded" },
       ).pipe(
         Stream.mapError(streamError),
-        Stream.mapEffect(() => readTask(scope, taskId, false, true)),
-        Stream.filter(endsTaskWait),
+        Stream.mapEffect(() => readTask(scope, taskId, false, !monitor)),
+        Stream.filter(done),
         Stream.runHead,
       );
     },
-    (effect, _scope, _taskId, timeoutMs) =>
+    (effect, _scope, _taskId, timeoutMs, _monitor = false) =>
       effect.pipe(Effect.timeoutOption(Duration.millis(timeoutMs)), Effect.map(Option.flatten)),
   );
 
@@ -2970,7 +2985,32 @@ const make = Effect.gen(function* () {
     return task;
   });
 
-  return OrchestratorMcpService.of({
+  const monitorDelegate = Effect.fn("OrchestratorMcpService.monitorDelegate")(function* (
+    scope: McpThreadInvocationScope,
+    taskId: NodeId,
+    runId: RunId,
+    budget: number,
+  ) {
+    const result = yield* waitForTask(scope, taskId, budget, true);
+    if (Option.isSome(result) && isTerminalTaskStatus(result.value.status)) return;
+    const reason = Option.isNone(result) ? "Time limit reached" : "Approval required";
+    const stopped = yield* service.cancelTask(scope, { taskId, reason, expectedRunId: runId });
+    if (stopped.status !== "cancel_requested") return;
+    // Explicit task cancellation normally suppresses the completion wake.
+    yield* threadManagement.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`server:delegate-limit:${taskId}`),
+      messageId: MessageId.make(`message:delegate-limit:${taskId}`),
+      threadId: scope.thread.threadId,
+      text: `${reason} for delegated task ${taskId}. Cancellation requested. Check partial work. Do not retry automatically.`,
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "agent",
+      creationSource: "server",
+    });
+  });
+
+  const service: OrchestratorMcpServiceShape = OrchestratorMcpService.of({
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
       const { parent, limits } = yield* loadCaller(scope, ["runs"]);
       const projectId = yield* resolveProjectTarget(scope, parent, input.projectId);
@@ -3741,6 +3781,22 @@ const make = Effect.gen(function* () {
               stored.event.type === "run.created" && stored.event.threadId === childThreadId,
           );
           if (
+            !isRetryOfAcceptedDelegation &&
+            boundedInstance !== "" &&
+            taskEvent.event.payload.providerInstanceId === boundedInstance &&
+            runtimeMode === "auto" &&
+            childRunEvent?.event.type === "run.created"
+          ) {
+            const budget = input.role === "implementation" ? 300_000 : 60_000;
+            yield* monitorDelegate(scope, taskId, childRunEvent.event.payload.id, budget).pipe(
+              Effect.interruptible,
+              Effect.catchCause((cause) =>
+                Effect.logWarning("delegate limit failed", { taskId, cause }),
+              ),
+              Effect.forkIn(serviceScope),
+            );
+          }
+          if (
             childThreadId !== null &&
             childRunEvent?.event.type === "run.created" &&
             childRunEvent.event.payload.workspacePreparation !== undefined
@@ -3762,8 +3818,15 @@ const make = Effect.gen(function* () {
       return yield* readTask(scope, taskId, false, true);
     }),
     cancelTask: Effect.fn("OrchestratorMcpService.cancelTask")(function* (callerScope, input) {
+      const { expectedRunId } = input;
       const scope = yield* requireThreadScope(callerScope, "task_cancel");
       const current = yield* readTask(scope, input.taskId);
+      if (
+        expectedRunId !== undefined &&
+        (isTerminalTaskStatus(current.status) || current.childRunId !== expectedRunId)
+      ) {
+        return { taskId: input.taskId, status: "cancelled" as const };
+      }
       const childThreadId = current.childThreadId;
       if (childThreadId === null) {
         // The task runs in a linked environment: its thread there is stopped through the link.
@@ -3858,6 +3921,7 @@ const make = Effect.gen(function* () {
           .cancelDelegatedTask({
             parentThreadId: scope.thread.threadId,
             taskId: input.taskId,
+            ...(expectedRunId === undefined ? {} : { expectedRunId }),
             command,
             stopDescendants: (remoteDispatch) =>
               threadManagement.stopDelegatedTasks({
@@ -4864,6 +4928,7 @@ const make = Effect.gen(function* () {
         );
     }),
   });
+  return service;
 });
 
 export const layer: Layer.Layer<

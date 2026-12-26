@@ -543,6 +543,7 @@ export interface OrchestratorV2Shape {
   ) => Effect.Effect<void, OrchestratorProjectionError>;
   /** Commits cancellation with the child's Stop after descendants accept stopping. */
   readonly cancelDelegatedTask: <E, R>(input: {
+    readonly expectedRunId?: RunId;
     readonly parentThreadId: ThreadId;
     readonly taskId: NodeId;
     readonly command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.stop" }>;
@@ -21394,6 +21395,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* threadDispatch.withLock(
           command.threadId,
           Effect.gen(function* () {
+            if (input.expectedRunId !== undefined) {
+              const latest = yield* projectionStore
+                .getThreadRecords(command.threadId, ["runs"], { latestRunLimit: 1 })
+                .pipe(mapDispatchError(command));
+              const run = latest.runs[0];
+              if (task === undefined || run?.id !== input.expectedRunId || !isLiveRun(run)) {
+                return yield* new OrchestratorDispatchError({
+                  commandId: command.commandId,
+                  commandType: command.type,
+                  cause: "Delegate run changed before cancellation.",
+                });
+              }
+            }
             // Hold intake closed until descendants stop and this thread's Stop commits.
             yield* input.stopDescendants((command) =>
               commandThreadId(command) === input.command.threadId
